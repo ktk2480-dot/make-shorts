@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Make Shorts — AI 홍보 모션그래픽</title>
+    <meta name="description" content="상품 이미지와 홈페이지 주소를 넣으면 Claude가 분석해 홍보 모션그래픽(MP4)을 만들어 줍니다." />
+    <meta name="theme-color" content="#064E45" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <a class="skip" href="#main">본문으로 건너뛰기</a>
+
+    <header class="topbar">
+      <div class="wrap topbar-inner">
+        <a class="brand" href="./" aria-label="Make Shorts 처음으로">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" /></svg></span>
+          <span class="brand-name">Make Shorts</span>
+          <span class="brand-sub">AI 홍보 모션그래픽</span>
+        </a>
+        <div class="topbar-right">
+          <span class="model-badge" id="modelBadge"></span>
+          <span class="key-pill" id="keyPill" data-state="empty">API 키 필요</span>
+        </div>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow">이미지 · 홈페이지 → 15~60초 홍보 영상</p>
+          <h1>상품 사진만 넣으면<br /><em>홍보 모션그래픽</em>이 완성됩니다</h1>
+          <p class="hero-lead">Claude가 이미지와 상품 페이지를 분석해 제작 브리프를 쓰고, 그 이미지를 살린 모션그래픽을 직접 만들어 MP4로 내려받게 해 드립니다.</p>
+          <a class="btn btn-primary btn-lg" href="#step-key">지금 시작하기</a>
+        </div>
+        <ol class="hero-steps" aria-label="진행 순서">
+          <li><b>1</b>API 키 입력</li>
+          <li><b>2</b>이미지·주소 넣기</li>
+          <li><b>3</b>컨셉·색감·크기·길이</li>
+          <li><b>4</b>Claude 분석</li>
+          <li><b>5</b>생성 · 다운로드</li>
+        </ol>
+      </div>
+    </section>
+
+    <main id="main" class="wrap layout">
+      <div class="steps">
+        <!-- 1. API 키 -->
+        <section class="card" id="step-key" aria-labelledby="h-key">
+          <header class="card-head">
+            <span class="step-no">1</span>
+            <div>
+              <h2 id="h-key">Claude API 키</h2>
+              <p class="card-desc">분석과 생성에 쓰입니다. <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer">Claude Console</a>에서 발급받을 수 있어요.</p>
+            </div>
+          </header>
+          <div class="key-row">
+            <label class="sr-only" for="apiKey">Claude API 키</label>
+            <input id="apiKey" class="input mono" type="password" placeholder="sk-ant-…" autocomplete="off" spellcheck="false" autocapitalize="off" data-lpignore="true" data-1p-ignore />
+            <button type="button" class="btn btn-outline" id="toggleKey" aria-pressed="false">보기</button>
+            <button type="button" class="btn btn-primary" id="checkKey">연결 확인</button>
+          </div>
+          <p class="key-result" id="keyResult" role="status"></p>
+          <p class="note note-lock">키는 <b>어디에도 저장하지 않습니다.</b> 이 탭의 메모리에만 있다가 새로고침하거나 탭을 닫으면 사라지고, 브라우저에서 Anthropic API로 바로 전송됩니다. 사용 요금은 키 소유자에게 청구됩니다.</p>
+        </section>
+
+        <!-- 2. 소재 -->
+        <section class="card" id="step-source" aria-labelledby="h-source">
+          <header class="card-head">
+            <span class="step-no">2</span>
+            <div>
+              <h2 id="h-source">홍보할 이미지 · 홈페이지</h2>
+              <p class="card-desc">이미지만, 주소만, 둘 다 넣어도 됩니다.</p>
+            </div>
+          </header>
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-describedby="dropHint">
+            <input type="file" id="fileInput" accept="image/*" multiple hidden />
+            <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M24 31V13m0 0-7 7m7-7 7 7" /><path d="M10 31v4a3 3 0 0 0 3 3h22a3 3 0 0 0 3-3v-4" /></svg>
+            <strong>이미지를 끌어다 놓거나 눌러서 선택</strong>
+            <span id="dropHint">JPG·PNG·WEBP 여러 장(최대 12장) · 붙여넣기(Ctrl+V)도 됩니다 · 배경을 지운 PNG는 더 멋지게 활용돼요</span>
+          </div>
+          <ul class="thumbs" id="thumbs" aria-label="올린 이미지"></ul>
+          <label class="field" for="urlInput">
+            <span class="field-label">홈페이지 주소 <small>(선택)</small></span>
+            <input id="urlInput" class="input" type="url" inputmode="url" placeholder="https://shop.example.com/products/123" />
+          </label>
+          <p class="note">상품 상세 페이지 주소를 넣으면 Claude가 페이지를 직접 읽어 상품 정보와 이미지를 찾아옵니다.</p>
+        </section>
+
+        <!-- 3. 옵션 -->
+        <section class="card" id="step-options" aria-labelledby="h-options">
+          <header class="card-head">
+            <span class="step-no">3</span>
+            <div>
+              <h2 id="h-options">컨셉 · 색감 · 크기 · 길이</h2>
+              <p class="card-desc">고른 설정에 맞춰 Claude가 장면을 구성합니다.</p>
+            </div>
+          </header>
+
+          <fieldset class="group">
+            <legend>컨셉</legend>
+            <div class="chips" id="conceptChips" role="radiogroup" aria-label="컨셉"></div>
+            <input id="conceptCustom" class="input" type="text" maxlength="200" placeholder="컨셉을 직접 설명하거나 덧붙이세요 (예: 여름 바캉스, 청량한 물결 느낌)" />
+          </fieldset>
+
+          <fieldset class="group">
+            <legend>색감</legend>
+            <div class="palettes" id="paletteList" role="radiogroup" aria-label="색감"></div>
+            <div class="custom-colors" id="customColors" hidden>
+              <label><input type="color" data-color="primary" /> 메인</label>
+              <label><input type="color" data-color="secondary" /> 보조</label>
+              <label><input type="color" data-color="accent" /> 강조</label>
+              <label><input type="color" data-color="background" /> 배경</label>
+            </div>
+          </fieldset>
+
+          <fieldset class="group">
+            <legend>화면 크기</legend>
+            <div class="sizes" id="sizeList" role="radiogroup" aria-label="화면 크기"></div>
+          </fieldset>
+
+          <div class="group-row">
+            <fieldset class="group">
+              <legend>길이</legend>
+              <div class="segmented" id="durationList" role="radiogroup" aria-label="길이"></div>
+            </fieldset>
+            <fieldset class="group">
+              <legend>화면 문구 언어</legend>
+              <div class="segmented" id="langList" role="radiogroup" aria-label="화면 문구 언어"></div>
+            </fieldset>
+          </div>
+
+          <label class="field" for="extraInput">
+            <span class="field-label">추가 요청 <small>(선택)</small></span>
+            <textarea id="extraInput" class="input" rows="3" maxlength="1000" placeholder="예: 가격 29,900원을 크게, ‘오늘만 무료배송’ 문구 넣기, 마지막에 브랜드 이름"></textarea>
+          </label>
+        </section>
+
+        <!-- 4. 분석 -->
+        <section class="card" id="step-analyze" aria-labelledby="h-analyze">
+          <header class="card-head">
+            <span class="step-no">4</span>
+            <div>
+              <h2 id="h-analyze">Claude 분석</h2>
+              <p class="card-desc">이미지와 홈페이지를 분석해 상품 정보와 <b>모션그래픽 생성 프롬프트(브리프)</b>를 씁니다.</p>
+            </div>
+          </header>
+          <div class="action-row">
+            <button type="button" class="btn btn-primary btn-lg" id="analyzeBtn">분석하기</button>
+            <button type="button" class="btn btn-outline" id="analyzeCancel" hidden>취소</button>
+            <p class="status" id="analyzeStatus" role="status" aria-live="polite"></p>
+          </div>
+          <p class="notice" id="staleNotice" hidden></p>
+          <div class="analysis" id="analysisView" hidden></div>
+        </section>
+
+        <!-- 5. 생성 -->
+        <section class="card" id="step-generate" aria-labelledby="h-generate">
+          <header class="card-head">
+            <span class="step-no">5</span>
+            <div>
+              <h2 id="h-generate">모션그래픽 생성</h2>
+              <p class="card-desc">Claude가 브리프와 이미지로 애니메이션을 직접 코딩합니다. 보통 1~4분 걸려요.</p>
+            </div>
+          </header>
+          <div class="action-row">
+            <button type="button" class="btn btn-primary btn-lg" id="generateBtn" disabled>모션그래픽 만들기</button>
+            <button type="button" class="btn btn-outline" id="generateCancel" hidden>취소</button>
+            <p class="status" id="generateStatus" role="status" aria-live="polite"></p>
+          </div>
+          <pre class="code-tail" id="codeTail" hidden aria-hidden="true"></pre>
+          <div class="error-box" id="renderError" hidden>
+            <p id="renderErrorText"></p>
+            <button type="button" class="btn btn-primary" id="fixBtn">Claude에게 고쳐 달라고 하기</button>
+          </div>
+          <div class="revise" id="reviseBox" hidden>
+            <label class="field" for="reviseInput">
+              <span class="field-label">수정 요청</span>
+              <textarea id="reviseInput" class="input" rows="3" maxlength="1500" placeholder="예: 첫 장면 글자를 더 크게, 전체 속도를 조금 느리게, 마지막에 가격 배지 추가"></textarea>
+            </label>
+            <div class="action-row">
+              <button type="button" class="btn btn-primary" id="reviseBtn">수정하기</button>
+              <button type="button" class="btn btn-outline" id="regenerateBtn">처음부터 다시 만들기</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <!-- 미리보기 -->
+      <aside class="preview" id="previewPanel" aria-labelledby="h-preview">
+        <div class="preview-card">
+          <div class="preview-head">
+            <h2 id="h-preview">미리보기</h2>
+            <span class="preview-meta" id="previewMeta"></span>
+          </div>
+          <div class="stage" id="stage" data-size="9x16">
+            <div class="stage-empty" id="stageEmpty">
+              <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="8" y="6" width="32" height="36" rx="5" /><path d="M21 18v12l10-6z" /></svg>
+              <p>완성된 모션그래픽이<br />여기에서 재생됩니다</p>
+            </div>
+            <div class="stage-busy" id="stageBusy" hidden><span class="spinner"></span><span id="stageBusyText">만드는 중…</span></div>
+          </div>
+          <div class="player" id="playerControls">
+            <button type="button" class="btn btn-primary btn-icon" id="playBtn" aria-label="재생" disabled>
+              <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" /></svg>
+              <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
+            </button>
+            <input type="range" id="seek" min="0" max="15" step="0.01" value="0" aria-label="재생 위치" disabled />
+            <span class="time" id="timeLabel">0:00.0 / 0:15</span>
+          </div>
+          <div class="downloads">
+            <button type="button" class="btn btn-primary" id="dlMp4" disabled>MP4 다운로드</button>
+            <button type="button" class="btn btn-outline" id="dlHtml" disabled>HTML</button>
+            <button type="button" class="btn btn-outline" id="dlPng" disabled>현재 장면 PNG</button>
+          </div>
+          <div class="export" id="exportBox" hidden>
+            <div class="bar"><i id="exportBar"></i></div>
+            <div class="export-row"><span id="exportText">영상 만드는 중…</span><button type="button" class="btn btn-outline btn-sm" id="exportCancel">취소</button></div>
+          </div>
+          <p class="note small" id="previewNote">MP4는 이 브라우저 안에서 바로 만들어집니다(서버 전송 없음). 소리는 들어가지 않습니다.</p>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap">
+        <p>Make Shorts · 분석·생성: Anthropic Claude API · 글꼴: Pretendard, Black Han Sans, Gowun Batang, Jua (SIL OFL)</p>
+        <p class="small">홈페이지 이미지가 직접 열리지 않으면 공개 이미지 변환 서비스(images.weserv.nl)를 거쳐 불러옵니다. 생성물의 상표·초상·저작권 사용 여부는 사용자가 확인해 주세요.</p>
+      </div>
+    </footer>
+
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

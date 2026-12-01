@@ -1,0 +1,23 @@
+{
+  "name": "make-shorts",
+  "private": true,
+  "version": "1.0.0",
+  "description": "이미지·홈페이지를 Claude로 분석해 홍보 모션그래픽(MP4)을 만드는 웹앱",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.15.0",
+    "mp4-muxer": "^5.2.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

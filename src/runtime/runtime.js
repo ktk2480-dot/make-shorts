@@ -706,8 +706,8 @@
       init(STANDALONE)
         .then(function (info) {
           if (!info) return;
-          if (STANDALONE.onReady) STANDALONE.onReady({ play: play, pause: pause, seek: seek, isPlaying: function () { return playing; }, duration: duration });
-          play();
+          if (STANDALONE.onReady) STANDALONE.onReady({ play: play, pause: pause, seek: seek, isPlaying: function () { return playing; }, current: function () { return current; }, duration: duration });
+          if (STANDALONE.autoplay !== false) play();
         })
         .catch(function (err) {
           console.error(err);

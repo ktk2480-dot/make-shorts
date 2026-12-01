@@ -1,6 +1,7 @@
 // Claude API 호출 (브라우저에서 Anthropic으로 직접). API 키는 메모리에만 있고 어디에도 저장하지 않는다.
 import Anthropic from '@anthropic-ai/sdk';
-import { MODEL, FALLBACK_BETA } from './config.js';
+import { FALLBACK_BETA } from './config.js';
+import { modelProfile, normalizeModelList } from './models.js';
 import {
   ANALYSIS_SYSTEM,
   ANALYSIS_SCHEMA,
@@ -45,8 +46,8 @@ export function describeError(err) {
   if (err instanceof UserFacingError) return err.message;
   if (err instanceof Anthropic.APIUserAbortError) return '작업을 취소했습니다.';
   if (err instanceof Anthropic.AuthenticationError) return 'API 키가 올바르지 않습니다. Claude Console에서 발급한 키(sk-ant-…)인지 확인해 주세요.';
-  if (err instanceof Anthropic.PermissionDeniedError) return `이 API 키로는 ${MODEL} 모델이나 이 기능을 쓸 권한이 없습니다.`;
-  if (err instanceof Anthropic.NotFoundError) return `모델(${MODEL})을 찾을 수 없습니다.`;
+  if (err instanceof Anthropic.PermissionDeniedError) return '이 API 키로는 선택한 모델이나 이 기능을 쓸 권한이 없습니다. 다른 모델을 골라 보세요.';
+  if (err instanceof Anthropic.NotFoundError) return '선택한 모델을 찾을 수 없습니다. 다른 모델을 골라 보세요.';
   if (err instanceof Anthropic.RateLimitError) return '요청 한도를 넘었습니다. 1~2분 뒤 다시 시도해 주세요.';
   if (err instanceof Anthropic.PaymentRequiredError) return '결제 정보나 크레딧을 확인해 주세요 (Claude Console → Billing).';
   if (err instanceof Anthropic.BadRequestError) {
@@ -60,10 +61,25 @@ export function describeError(err) {
   return err.message || String(err);
 }
 
-/** 키가 유효하고 모델을 쓸 수 있는지 확인 (토큰 비용 없음). */
-export async function checkKey(apiKey) {
-  const model = await clientFor(apiKey).models.retrieve(MODEL);
-  return { id: model.id, name: model.display_name || model.id };
+/** 키로 쓸 수 있는 모델 목록 (토큰 비용 없음). 키가 틀리면 AuthenticationError. */
+export async function listModels(apiKey) {
+  const raw = [];
+  for await (const m of clientFor(apiKey).models.list({ limit: 100 })) raw.push(m);
+  return normalizeModelList(raw);
+}
+
+/** 모델 기능에 맞춘 공통 요청 값. */
+function requestBase(model, { maxTokens, effort, system, messages }) {
+  const profile = modelProfile(model);
+  const params = { model: profile.id, max_tokens: profile.maxTokens(maxTokens), system, messages };
+  const level = profile.effort(effort);
+  if (level) params.output_config = { effort: level };
+  if (profile.adaptiveThinking) params.thinking = { type: 'adaptive' };
+  if (profile.fallbacks) {
+    params.betas = [FALLBACK_BETA];
+    params.fallbacks = 'default';
+  }
+  return { params, profile };
 }
 
 function textOf(message) {
@@ -131,51 +147,53 @@ function imageBlocks(assets, labelOf) {
 }
 
 /**
- * 이미지·홈페이지 분석 → 상품 분석 + 모션그래픽 제작 브리프.
- * @param {{apiKey:string, assets:Array, url:string, options:object, signal?:AbortSignal, onStatus?:(s:string)=>void}} args
+ * 이미지·홈페이지 분석 → 상품 분석 + 제작 브리프 + 나레이션 대본 + 배경음악 설계.
+ * @param {{apiKey:string, model:object, assets:Array, url:string, options:object, signal?:AbortSignal, onStatus?:(s:string)=>void}} args
  */
-export async function analyze({ apiKey, assets, url, options, signal, onStatus }) {
+export async function analyze({ apiKey, model, assets, url, options, signal, onStatus }) {
   const content = [
     ...imageBlocks(assets, (a, i) => `[이미지 ${i + 1}] 파일명: ${a.name}${a.hasAlpha ? ' (투명 배경)' : ''}`),
     { type: 'text', text: buildAnalysisText({ url, imageCount: assets.length, options }) },
   ];
-  const base = {
-    model: MODEL,
-    max_tokens: 32000,
+  const { params: base, profile } = requestBase(model, {
+    maxTokens: 32000,
+    effort: 'medium',
     system: ANALYSIS_SYSTEM,
     messages: [{ role: 'user', content }],
-    betas: [FALLBACK_BETA],
-    fallbacks: 'default',
-  };
-  if (url) base.tools = [{ type: 'web_fetch_20260209', name: 'web_fetch', max_uses: 4, max_content_tokens: 40000 }];
+  });
+  if (url) base.tools = [{ type: profile.webFetchType, name: 'web_fetch', max_uses: 4, max_content_tokens: 40000 }];
+
+  const jsonOnly = () => ({
+    ...base,
+    system: `${ANALYSIS_SYSTEM}\n\nRespond with one JSON object only (no prose, no code fence) that matches this JSON schema:\n${JSON.stringify(ANALYSIS_SCHEMA)}`,
+  });
+  const withFormat = () => ({
+    ...base,
+    output_config: { ...(base.output_config || {}), format: { type: 'json_schema', schema: ANALYSIS_SCHEMA } },
+  });
 
   const onEvent = (ev) => {
     if (ev.type !== 'content_block_start') return;
     const t = ev.content_block?.type;
     if (t === 'server_tool_use') onStatus?.('홈페이지를 읽는 중…');
     else if (t === 'thinking') onStatus?.('상품을 분석하는 중…');
-    else if (t === 'text') onStatus?.('분석 결과와 제작 브리프를 정리하는 중…');
+    else if (t === 'text') onStatus?.('분석 결과·브리프·나레이션·음악 설계를 정리하는 중…');
   };
 
   onStatus?.(url ? '홈페이지와 이미지를 분석하는 중…' : '이미지를 분석하는 중…');
   let result;
-  try {
-    result = await streamTurn(
-      apiKey,
-      { ...base, output_config: { effort: 'medium', format: { type: 'json_schema', schema: ANALYSIS_SCHEMA } } },
-      { signal, onEvent }
-    );
-  } catch (err) {
-    // 구조화 출력과 도구 조합을 받지 않는 경우: 같은 요청을 JSON 지시문으로 다시 보낸다
-    if (err instanceof Anthropic.BadRequestError && /output_config|format|schema|structured/i.test(String(err.message))) {
-      const retry = {
-        ...base,
-        system: `${ANALYSIS_SYSTEM}\n\nRespond with one JSON object only (no prose, no code fence) that matches this JSON schema:\n${JSON.stringify(ANALYSIS_SCHEMA)}`,
-        output_config: { effort: 'medium' },
-      };
-      result = await streamTurn(apiKey, retry, { signal, onEvent });
-    } else {
-      throw err;
+  if (!profile.structured) {
+    result = await streamTurn(apiKey, jsonOnly(), { signal, onEvent });
+  } else {
+    try {
+      result = await streamTurn(apiKey, withFormat(), { signal, onEvent });
+    } catch (err) {
+      // 구조화 출력과 도구 조합을 받지 않는 경우: 같은 요청을 JSON 지시문으로 다시 보낸다
+      if (err instanceof Anthropic.BadRequestError && /output_config|format|schema|structured/i.test(String(err.message))) {
+        result = await streamTurn(apiKey, jsonOnly(), { signal, onEvent });
+      } else {
+        throw err;
+      }
     }
   }
   const { message } = result;
@@ -187,19 +205,16 @@ export async function analyze({ apiKey, assets, url, options, signal, onStatus }
   } catch {
     throw new UserFacingError('분석 결과를 읽지 못했습니다. 다시 시도해 주세요.');
   }
-  return normalizeAnalysis(raw, assets.length);
+  return normalizeAnalysis(raw, assets.length, options.duration, options.concept);
 }
 
-function motionParams(messages) {
-  return {
-    model: MODEL,
-    max_tokens: 64000,
+function motionParams(model, messages) {
+  return requestBase(model, {
+    maxTokens: 64000,
+    effort: 'high',
     system: [{ type: 'text', text: MOTION_SYSTEM, cache_control: { type: 'ephemeral' } }],
     messages,
-    output_config: { effort: 'high' },
-    betas: [FALLBACK_BETA],
-    fallbacks: 'default',
-  };
+  }).params;
 }
 
 function progressHandler(onProgress) {
@@ -209,9 +224,9 @@ function progressHandler(onProgress) {
   };
 }
 
-async function runMotionTurn(apiKey, messages, { signal, onProgress }) {
+async function runMotionTurn(apiKey, model, messages, { signal, onProgress }) {
   onProgress?.({ phase: 'waiting' });
-  const { message } = await streamTurn(apiKey, motionParams(messages), { signal, onEvent: progressHandler(onProgress) });
+  const { message } = await streamTurn(apiKey, motionParams(model, messages), { signal, onEvent: progressHandler(onProgress) });
   assertFinished(message);
   const text = textOf(message);
   const code = extractCode(text);
@@ -225,30 +240,30 @@ async function runMotionTurn(apiKey, messages, { signal, onProgress }) {
 
 /**
  * 모션그래픽 코드 생성.
- * @param {{apiKey:string, images:Array, options:object, palette:object, analysis:object, brief:string,
- *          missingHomepageLabels:string[], signal?:AbortSignal, onProgress?:(p:object)=>void}} args
+ * @param {{apiKey:string, model:object, images:Array, options:object, palette:object, analysis:object, brief:string,
+ *          missingHomepageLabels:string[], soundPlan:object, signal?:AbortSignal, onProgress?:(p:object)=>void}} args
  */
-export async function generateMotion({ apiKey, images, options, palette, analysis, brief, missingHomepageLabels, signal, onProgress }) {
-  const text = buildGenerationText({ options, palette, images, missingHomepageLabels, analysis, brief });
+export async function generateMotion({ apiKey, model, images, options, palette, analysis, brief, missingHomepageLabels, soundPlan, signal, onProgress }) {
+  const text = buildGenerationText({ options, palette, images, missingHomepageLabels, analysis, brief, soundPlan });
   const content = [
     ...imageBlocks(images, (a, i) => `env.images[${i}] — [${a.label}]`),
     // 이미지·지시문까지 캐시해 두면 수정 요청 때 다시 보내는 비용이 줄어든다
     { type: 'text', text, cache_control: { type: 'ephemeral' } },
   ];
-  return runMotionTurn(apiKey, [{ role: 'user', content }], { signal, onProgress });
+  return runMotionTurn(apiKey, model, [{ role: 'user', content }], { signal, onProgress });
 }
 
 /** 사용자의 수정 요청 반영. */
-export function reviseMotion({ apiKey, history, instruction, options, palette, signal, onProgress }) {
+export function reviseMotion({ apiKey, model, history, instruction, options, palette, signal, onProgress }) {
   const messages = [...history, { role: 'user', content: buildRevisionText({ instruction, options, palette }) }];
-  return runMotionTurn(apiKey, messages, { signal, onProgress });
+  return runMotionTurn(apiKey, model, messages, { signal, onProgress });
 }
 
 /** 미리보기 실행 오류를 Claude가 고치게 한다. */
-export function fixMotion({ apiKey, history, error, signal, onProgress }) {
+export function fixMotion({ apiKey, model, history, error, signal, onProgress }) {
   const messages = [
     ...history,
     { role: 'user', content: buildFixText({ message: error.message, t: error.t, line: error.line, lineText: error.lineText }) },
   ];
-  return runMotionTurn(apiKey, messages, { signal, onProgress });
+  return runMotionTurn(apiKey, model, messages, { signal, onProgress });
 }

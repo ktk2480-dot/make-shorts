@@ -1,4 +1,5 @@
-// Anthropic API·홈페이지·이미지 변환 서비스를 흉내 낸다. 실제 외부 접속은 모두 막는다.
+// Anthropic API·홈페이지·이미지 변환 서비스를 흉내 낸다. 실제 외부 접속(음성 모델 포함)은 모두 막는다.
+// 작업 스레드(음성 합성)의 요청까지 가로채려고 브라우저 컨텍스트 단위로 등록한다.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,12 +20,35 @@ const CORS = {
   'access-control-expose-headers': '*',
 };
 
+const caps = (over = {}) => ({
+  image_input: { supported: true },
+  structured_outputs: { supported: true },
+  thinking: { supported: true, types: { enabled: { supported: false }, adaptive: { supported: true } } },
+  effort: { supported: true, low: { supported: true }, medium: { supported: true }, high: { supported: true }, xhigh: { supported: true }, max: { supported: true } },
+  ...over,
+});
+
+export const MODELS = [
+  { type: 'model', id: 'claude-opus-5-5', display_name: 'Claude Opus 5.5', created_at: '2026-10-20T00:00:00Z', max_input_tokens: 1000000, max_tokens: 128000, capabilities: caps() },
+  { type: 'model', id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5', created_at: '2026-10-01T00:00:00Z', max_input_tokens: 1000000, max_tokens: 128000, capabilities: caps() },
+  { type: 'model', id: 'claude-haiku-5-5', display_name: 'Claude Haiku 5.5', created_at: '2026-09-15T00:00:00Z', max_input_tokens: 1000000, max_tokens: 128000, capabilities: caps() },
+  {
+    type: 'model',
+    id: 'claude-haiku-4-5',
+    display_name: 'Claude Haiku 4.5',
+    created_at: '2025-10-01T00:00:00Z',
+    max_input_tokens: 200000,
+    max_tokens: 64000,
+    capabilities: caps({ effort: { supported: false }, thinking: { supported: true, types: { enabled: { supported: true }, adaptive: { supported: false } } } }),
+  },
+];
+
 function sse(events) {
   return events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
 }
 
 /** Messages API 스트리밍 응답 (thinking → [web_fetch] → text). */
-export function messageStream({ text, withThinking = true, fetchUrl = null, stopReason = 'end_turn' }) {
+export function messageStream({ text, model = 'claude-sonnet-5-5', withThinking = true, fetchUrl = null, stopReason = 'end_turn' }) {
   const events = [
     {
       type: 'message_start',
@@ -32,7 +56,7 @@ export function messageStream({ text, withThinking = true, fetchUrl = null, stop
         id: 'msg_test',
         type: 'message',
         role: 'assistant',
-        model: 'claude-sonnet-5-5',
+        model,
         content: [],
         stop_reason: null,
         stop_sequence: null,
@@ -117,26 +141,56 @@ export function analysisResult({ imageCount, withHomepage }) {
         }
       : { fetched: false, notes: '', image_urls: [] },
     motion_brief: '0.0–4.0초: 이미지 1을 크게 띄우고 “청량함을 한 병에”\n4.0–8.0초: 이미지 2·3 그리드와 특징 3개\n8.0–11.5초: 디테일 푸시인\n11.5–15.0초: 엔드카드 “지금 구매하기”',
+    narration: [
+      { start: 0.5, end: 3.5, text: '청량함을 한 병에 담았어요.' },
+      { start: 4.5, end: 8.0, text: '가볍고 시원한 민티 민트 보틀.' },
+      { start: 11.5, end: 14.5, text: '지금 바로 만나 보세요!' },
+    ],
+    music: {
+      style: 'upbeat_pop',
+      bpm: 116,
+      key: 'D',
+      mode: 'major',
+      progression: [1, 5, 6, 4],
+      sections: [
+        { start: 0, end: 4, energy: 2 },
+        { start: 4, end: 11, energy: 4 },
+        { start: 11, end: 15, energy: 3 },
+      ],
+      sfx: [
+        { time: 4, type: 'whoosh' },
+        { time: 8, type: 'pop' },
+        { time: 11.2, type: 'impact' },
+      ],
+      ending: 'hit',
+    },
   };
 }
 
 /**
  * @param {import('@playwright/test').Page} page
- * @param {{codes?: string[], modelsStatus?: number}} opts
  */
 export async function installMocks(page, { codes = [SAMPLE_CODE], modelsStatus = 200, rejectFallbacks = false, rejectFormat = false } = {}) {
+  const ctx = page.context();
   const calls = [];
+  const blocked = [];
   let generation = 0;
 
   // 1) 시험 대상 사이트 말고는 외부 접속을 모두 막는다 (가장 먼저 등록 = 가장 나중에 검사)
   const allowed = new URL(process.env.LIVE_URL || 'http://localhost:4791/').origin;
-  await page.route((url) => url.origin !== allowed, (route) => route.abort('blockedbyclient'));
+  await ctx.route(
+    (url) => url.origin !== allowed,
+    (route) => {
+      blocked.push(route.request().url());
+      return route.abort('blockedbyclient');
+    }
+  );
 
   // 2) 이미지 변환 서비스: 실패로 흉내
-  await page.route('https://images.weserv.nl/**', (route) => route.fulfill({ status: 404, headers: CORS, body: 'not found' }));
+  await ctx.route('https://images.weserv.nl/**', (route) => route.fulfill({ status: 404, headers: CORS, body: 'not found' }));
 
   // 3) 홈페이지 이미지: main.jpg 만 성공
-  await page.route('https://shop.example.test/**', (route) => {
+  await ctx.route('https://shop.example.test/**', (route) => {
     if (route.request().url().endsWith('/img/main.jpg')) {
       return route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'image/jpeg' }, body: fs.readFileSync(path.join(FIXTURES, 'homepage.jpg')) });
     }
@@ -144,37 +198,28 @@ export async function installMocks(page, { codes = [SAMPLE_CODE], modelsStatus =
   });
 
   // 4) Anthropic API
-  await page.route('https://api.anthropic.com/**', async (route) => {
+  await ctx.route('https://api.anthropic.com/**', async (route) => {
     const req = route.request();
     if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
     const url = new URL(req.url());
     const body = req.postData() ? JSON.parse(req.postData()) : null;
-    // headers()는 보안 헤더(x-api-key 등)를 빼므로 allHeaders()를 쓴다
+    // headers()는 보안 헤더(authorization 등)를 빼므로 allHeaders()를 쓴다
     calls.push({ method: req.method(), path: url.pathname, search: url.search, headers: await req.allHeaders(), body });
+    const json = (status, data) => route.fulfill({ status, headers: { ...CORS, 'content-type': 'application/json' }, body: JSON.stringify(data) });
 
-    if (url.pathname.startsWith('/v1/models/')) {
-      if (modelsStatus !== 200) {
-        return route.fulfill({
-          status: modelsStatus,
-          headers: { ...CORS, 'content-type': 'application/json' },
-          body: JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }),
-        });
+    if (url.pathname.startsWith('/v1/models')) {
+      if (modelsStatus !== 200) return json(modelsStatus, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } });
+      if (url.pathname === '/v1/models') {
+        return json(200, { data: MODELS, has_more: false, first_id: MODELS[0].id, last_id: MODELS.at(-1).id });
       }
-      return route.fulfill({
-        status: 200,
-        headers: { ...CORS, 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 'model', id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5', created_at: '2026-10-01T00:00:00Z' }),
-      });
+      const one = MODELS.find((m) => url.pathname.endsWith(m.id));
+      return one ? json(200, one) : json(404, { type: 'error', error: { type: 'not_found_error', message: 'model' } });
     }
     if (url.pathname === '/v1/messages') {
-      const badRequest = (message) =>
-        route.fulfill({
-          status: 400,
-          headers: { ...CORS, 'content-type': 'application/json' },
-          body: JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message } }),
-        });
-      if (rejectFallbacks && body.fallbacks) return badRequest('fallbacks: this feature is not enabled for your organization');
-      if (rejectFormat && body.output_config?.format && body.tools) return badRequest('output_config.format: not supported together with these tools');
+      if (rejectFallbacks && body.fallbacks) return json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'fallbacks: this feature is not enabled for your organization' } });
+      if (rejectFormat && body.output_config?.format && body.tools) {
+        return json(400, { type: 'error', error: { type: 'invalid_request_error', message: 'output_config.format: not supported together with these tools' } });
+      }
       const isAnalysis = typeof body.system === 'string';
       let text;
       let fetchUrl = null;
@@ -188,10 +233,11 @@ export async function installMocks(page, { codes = [SAMPLE_CODE], modelsStatus =
         generation++;
         text = `\`\`\`javascript\n${code}\n\`\`\``;
       }
-      return route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'text/event-stream' }, body: messageStream({ text, fetchUrl }) });
+      return route.fulfill({ status: 200, headers: { ...CORS, 'content-type': 'text/event-stream' }, body: messageStream({ text, fetchUrl, model: body.model }) });
     }
-    return route.fulfill({ status: 404, headers: CORS, body: '{}' });
+    return json(404, {});
   });
 
+  calls.blocked = blocked;
   return calls;
 }

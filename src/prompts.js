@@ -1,5 +1,5 @@
 // Claude에게 보내는 지시문(system prompt)과 요청문 만들기
-import { CONCEPTS, SIZES, LANGS, FPS, findById } from './config.js';
+import { CONCEPTS, SIZES, LANGS, FPS, MUSIC_STYLES, KEY_NAMES, SFX_TYPES, findById } from './config.js';
 import { describePalette } from './color.js';
 
 /* ------------------------------------------------------------------ */
@@ -17,7 +17,9 @@ How to work:
 - headline_options: 3-5 short, punchy promotional headlines (when Korean, at most about 14 characters each).
 - palette: #RRGGBB colors. If the user fixed a palette, return exactly that palette. Otherwise derive it from the product and brand colors and make sure text is readable on the background (contrast at least 4.5:1).
 - images: one entry per attached image; index is the N of its [이미지 N] label. focus_x and focus_y mark the visually important point (0..1 from left and top) so crops keep it. use_priority is 1 (must feature prominently) to 5 (optional). Return an empty array when no images are attached.
-- motion_brief: a complete production brief in Korean that another motion designer can execute without seeing anything else. Include the overall concept and mood, pacing, typography (choose from the available fonts), color usage, then a scene-by-scene storyboard with exact time ranges that cover the whole duration (for example "0.0–3.5초"). For each scene give: which images (by label), the composition for the requested aspect ratio, the exact on-screen copy, the animation and the transition. Plan roughly one scene per 3-5 seconds and finish with a 2.5-4 second end card (brand or product name + call to action). Every usable image should appear at least once; priority-1 images get the biggest moments. Refer to uploaded images as "이미지 1", "이미지 2"… and to homepage images as "홈페이지 이미지 A", "B"… in the order of homepage.image_urls.`;
+- motion_brief: a complete production brief in Korean that another motion designer can execute without seeing anything else. Include the overall concept and mood, pacing, typography (choose from the available fonts), color usage, then a scene-by-scene storyboard with exact time ranges that cover the whole duration (for example "0.0–3.5초"). For each scene give: which images (by label), the composition for the requested aspect ratio, the exact on-screen copy, the animation and the transition. Plan roughly one scene per 3-5 seconds and finish with a 2.5-4 second end card (brand or product name + call to action). Every usable image should appear at least once; priority-1 images get the biggest moments. Refer to uploaded images as "이미지 1", "이미지 2"… and to homepage images as "홈페이지 이미지 A", "B"… in the order of homepage.image_urls. Note in each scene which narration line plays and which sound effect lands, so the animation beats line up with the sound.
+- narration: the voice-over script, read by a bright, clear young female announcer (낭랑하고 밝은 20대 여성 아나운서 톤), in the on-screen language. Cover the video in 2-8 lines that follow the storyboard; each line is one or two short, natural spoken sentences that sell the product. Timing: first start at 0.3 s or later, lines never overlap, gaps of at least 0.3 s, last end at most duration − 0.3 s. Speaking rate is about 6 Korean syllables (or 2.5 English words) per second, so each line's text must fit its own time range. Write numbers, prices, units, symbols and Latin-letter brand names the way they are pronounced, in Hangul (29,900원 → 이만 구천구백 원, 50% → 오십 퍼센트, MINTY → 민티). No emojis, no stage directions, no speaker labels.
+- music: the design of a synthesized background track. style: the listed id that best fits the concept and product; bpm inside that style's range; key and mode (major for bright and cheerful, minor for premium, tech or cinematic moods); progression: 4 scale degrees from 1-7 such as [1, 5, 6, 4]; sections: contiguous ranges that cover 0..duration with energy 1-5 following the storyboard (build up, peak at the key reveal, settle under the end card); sfx: 3-12 cues at storyboard moments — whoosh or swipe on transitions, riser just before a big reveal, impact on the hero reveal or end card, pop on badges and price tags, sparkle on premium shine, click on UI-like accents; ending: "hit" for punchy ads, "fade" for calm ones.`;
 
 const S = (description) => ({ type: 'string', description });
 
@@ -27,7 +29,7 @@ export const ANALYSIS_SCHEMA = {
   required: [
     'product_name', 'brand_name', 'category', 'summary', 'key_features', 'target_audience',
     'selling_points', 'mood_keywords', 'headline_options', 'cta', 'price_or_offer',
-    'palette', 'images', 'homepage', 'motion_brief',
+    'palette', 'images', 'homepage', 'motion_brief', 'narration', 'music',
   ],
   properties: {
     product_name: S('상품 이름'),
@@ -80,8 +82,50 @@ export const ANALYSIS_SCHEMA = {
       },
     },
     motion_brief: S('모션그래픽 제작 브리프 (장면별 스토리보드 포함)'),
+    narration: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['start', 'end', 'text'],
+        properties: { start: { type: 'number' }, end: { type: 'number' }, text: S('나레이션 문장 (발음대로 쓴 한글)') },
+      },
+    },
+    music: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['style', 'bpm', 'key', 'mode', 'progression', 'sections', 'sfx', 'ending'],
+      properties: {
+        style: { type: 'string', enum: MUSIC_STYLES.map((s) => s.id) },
+        bpm: { type: 'integer' },
+        key: { type: 'string', enum: KEY_NAMES },
+        mode: { type: 'string', enum: ['major', 'minor'] },
+        progression: { type: 'array', items: { type: 'integer' } },
+        sections: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['start', 'end', 'energy'],
+            properties: { start: { type: 'number' }, end: { type: 'number' }, energy: { type: 'integer' } },
+          },
+        },
+        sfx: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['time', 'type'],
+            properties: { time: { type: 'number' }, type: { type: 'string', enum: SFX_TYPES.map((s) => s.id) } },
+          },
+        },
+        ending: { type: 'string', enum: ['hit', 'fade'] },
+      },
+    },
   },
 };
+
+const MUSIC_GUIDE = MUSIC_STYLES.map((s) => `- ${s.id} (${s.label}, ${s.bpm[0]}–${s.bpm[1]} bpm)`).join('\n');
 
 export const FONT_GUIDE = `- Pretendard (400/700/900) — 깔끔한 고딕, 제목·본문 모두
 - Black Han Sans — 아주 굵고 강한 제목용
@@ -117,8 +161,11 @@ ${describeOptions(options)}
 [사용 가능한 글꼴]
 ${FONT_GUIDE}
 
-${url ? '홈페이지에서 찾은 상품 이미지는 생성 단계에서 첨부 이미지 뒤에 추가됩니다.' : '홈페이지가 없으므로 homepage.fetched는 false, image_urls는 빈 배열로 두세요.'}
-상품을 분석하고, 위 옵션에 맞춘 모션그래픽 제작 브리프를 작성하세요.`;
+[배경음악 스타일 — music.style 에 id를 쓰세요]
+${MUSIC_GUIDE}
+
+${url ?'홈페이지에서 찾은 상품 이미지는 생성 단계에서 첨부 이미지 뒤에 추가됩니다.' : '홈페이지가 없으므로 homepage.fetched는 false, image_urls는 빈 배열로 두세요.'}
+상품을 분석하고, 위 옵션에 맞춘 모션그래픽 제작 브리프·나레이션 대본·배경음악 설계를 작성하세요.`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -219,7 +266,23 @@ function analysisDigest(analysis) {
 }
 
 /** 생성 요청의 텍스트 부분 (이미지 블록은 claude.js에서 앞에 붙인다). */
-export function buildGenerationText({ options, palette, images, missingHomepageLabels, analysis, brief }) {
+/** 영상과 함께 재생될 소리(나레이션·효과음) 안내. 없으면 빈 문자열. */
+export function describeSoundPlan(soundPlan) {
+  if (!soundPlan) return '';
+  const parts = [];
+  if (soundPlan.narration?.length) {
+    parts.push('- 나레이션(여성 목소리):');
+    soundPlan.narration.forEach((l) => parts.push(`  ${l.start.toFixed(1)}–${l.end.toFixed(1)}초 "${l.text}"`));
+  }
+  if (soundPlan.sfx?.length) {
+    parts.push(`- 효과음: ${soundPlan.sfx.map((s) => `${s.time.toFixed(1)}초 ${s.type}`).join(', ')}`);
+  }
+  if (soundPlan.bpm) parts.push(`- 배경음악 빠르기: ${soundPlan.bpm} bpm (한 박 ${(60 / soundPlan.bpm).toFixed(3)}초)`);
+  if (!parts.length) return '';
+  return `\n\n[소리 — 영상과 함께 재생됨]\n${parts.join('\n')}\n화면 전환과 강조 동작은 효과음 시점에, 움직임의 리듬은 박자에 맞추세요. 화면 문구는 나레이션과 같은 메시지를 짧게 보여 주고, 나레이션 전체를 자막으로 쓰지는 마세요.`;
+}
+
+export function buildGenerationText({ options, palette, images, missingHomepageLabels, analysis, brief, soundPlan }) {
   const imageList = images.length ? images.map(imageLine).join('\n') : '(이미지 없음 — 글자·도형 중심으로 구성)';
   const missing = missingHomepageLabels?.length
     ? `\n(참고: ${missingHomepageLabels.join(', ')}는 쓸 수 없어 빠졌습니다. 브리프에서 이 이미지를 쓰는 장면은 다른 이미지로 대체하세요.)`
@@ -235,7 +298,7 @@ ${imageList}${missing}
 ${analysisDigest(analysis)}
 
 [제작 브리프]
-${brief?.trim() || '(브리프 없음 — 분석 요약을 바탕으로 직접 구성)'}
+${brief?.trim() || '(브리프 없음 — 분석 요약을 바탕으로 직접 구성)'}${describeSoundPlan(soundPlan)}
 
 위 이미지와 브리프로 render(ctx, t, env) 프로그램을 작성하세요.`;
 }

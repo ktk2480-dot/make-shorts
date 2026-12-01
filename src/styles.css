@@ -181,6 +181,43 @@ textarea.input { resize: vertical; min-height: 84px; line-height: 1.55; }
 .seg { flex: 1; min-height: 40px; padding: 0 10px; border: 0; border-radius: 9px; background: transparent; font-weight: 700; color: var(--mint-dark); cursor: pointer; }
 .seg[aria-checked="true"] { background: var(--mint-dark); color: var(--white); box-shadow: 0 4px 10px rgba(6, 78, 69, .2); }
 
+/* 모델 선택 */
+select.input { appearance: none; background: var(--white) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 9l6 6 6-6' fill='none' stroke='%230a7f70' stroke-width='2.5'/%3E%3C/svg%3E") no-repeat right 12px center / 18px; padding-right: 40px; cursor: pointer; }
+select.input:disabled { color: var(--muted); cursor: not-allowed; background-color: var(--mint-wash); }
+
+/* 소리 */
+.sound-group { padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--mint-wash); }
+.sound-group legend { padding: 0 6px; }
+.sound-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px; padding: 6px 0; }
+.switch { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; color: var(--ink); cursor: pointer; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .slider { position: relative; width: 46px; height: 26px; border-radius: 99px; background: var(--line-strong); transition: background-color .15s; flex: none; }
+.switch .slider::after { content: ''; position: absolute; left: 3px; top: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--white); box-shadow: 0 1px 3px rgba(0, 0, 0, .25); transition: transform .15s; }
+.switch input:checked + .slider { background: var(--mint-deep); }
+.switch input:checked + .slider::after { transform: translateX(20px); }
+.switch input:focus-visible + .slider { outline: 3px solid var(--mint); outline-offset: 2px; }
+.range-label { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 700; color: var(--muted); }
+.range-label input[type="range"] { width: 140px; accent-color: var(--mint-deep); }
+.range-label output { min-width: 3.4em; font-variant-numeric: tabular-nums; color: var(--mint-dark); }
+.voice-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; }
+.voice-row .segmented { flex: 1; min-width: 260px; background: var(--white); border: 1px solid var(--line); }
+.voice-row.off { opacity: .45; pointer-events: none; }
+.tts-progress { display: grid; gap: 6px; margin-top: 10px; font-size: 13px; font-weight: 700; color: var(--mint-dark); }
+.tts-progress .bar, .export .bar { height: 10px; border-radius: 99px; background: var(--mint-pale); overflow: hidden; border: 1px solid var(--line); }
+.tts-progress .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--mint-deep), var(--mint)); transition: width .2s; }
+
+/* 분석 결과: 나레이션 대본 · 음악 설계 */
+.script textarea { min-height: 150px; font-size: 14px; }
+.script-error { color: var(--red); font-size: 13px; font-weight: 700; }
+.music-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.music-grid label { display: grid; gap: 4px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.music-grid .input { min-height: 40px; padding: 6px 10px; font-size: 14px; }
+.music-grid select.input { padding-right: 32px; background-position: right 8px center; }
+.timeline { position: relative; height: 34px; margin-top: 10px; border-radius: 8px; background: var(--white); border: 1px solid var(--line); overflow: hidden; }
+.timeline .sec { position: absolute; bottom: 0; background: var(--mint-light); border-right: 1px solid var(--white); }
+.timeline .cue { position: absolute; top: 3px; transform: translateX(-50%); font-size: 10px; font-weight: 900; color: var(--red); }
+.timeline .vo { position: absolute; top: 15px; height: 6px; border-radius: 3px; background: var(--mint-deep); opacity: .75; }
+
 /* 실행 줄 */
 .action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .status { font-size: 14px; color: var(--mint-deep); font-weight: 700; display: flex; align-items: center; gap: 8px; }
@@ -244,9 +281,18 @@ textarea.input { resize: vertical; min-height: 84px; line-height: 1.55; }
 .player .i-pause { display: none; }
 .player[data-playing="true"] .i-play { display: none; }
 .player[data-playing="true"] .i-pause { display: block; }
+#muteBtn svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#muteBtn path:first-child { fill: currentColor; }
+#muteBtn .i-mute { display: none; }
+#muteBtn[aria-pressed="true"] .i-sound { display: none; }
+#muteBtn[aria-pressed="true"] .i-mute { display: block; }
+.sound-status { font-size: 13px; font-weight: 700; color: var(--mint-deep); min-height: 1.2em; margin-top: -4px; }
+.sound-status[data-state="warn"] { color: #8a5a00; }
 #seek { flex: 1; min-width: 0; accent-color: var(--red); height: 28px; }
 .time { font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
-.downloads { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; }
+.downloads { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.downloads #dlMp4 { grid-column: 1 / -1; }
+.downloads .btn { padding: 0 10px; }
 .export { display: grid; gap: 8px; }
 .export .bar { height: 10px; border-radius: 99px; background: var(--mint-pale); overflow: hidden; }
 .export .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--mint-deep), var(--mint)); border-radius: 99px; transition: width .2s; }
@@ -280,8 +326,9 @@ textarea.input { resize: vertical; min-height: 84px; line-height: 1.55; }
   .key-row { flex-wrap: wrap; }
   .key-row .input { flex-basis: 100%; }
   .key-row .btn { flex: 1; }
-  .downloads { grid-template-columns: 1fr 1fr; }
-  .downloads #dlMp4 { grid-column: 1 / -1; }
+  .downloads { grid-template-columns: 1fr 1fr 1fr; }
+  .music-grid { grid-template-columns: 1fr 1fr; }
+  .range-label input[type="range"] { width: 110px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: .01ms !important; transition: none !important; scroll-behavior: auto !important; }

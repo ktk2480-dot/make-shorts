@@ -1,9 +1,17 @@
 import './styles.css';
 import {
-  MODEL_LABEL, FPS, DURATIONS, SIZES, CONCEPTS, PALETTES, LANGS, MAX_IMAGES, DEFAULT_CUSTOM_COLORS, findById,
+  FPS, DURATIONS, SIZES, CONCEPTS, PALETTES, LANGS, MAX_IMAGES, DEFAULT_CUSTOM_COLORS, MUSIC_STYLES, KEY_NAMES, SFX_TYPES,
+  VOICES, DEFAULT_SOUND, findById,
 } from './config.js';
 import { resolvePalette } from './color.js';
-import { analyze, generateMotion, reviseMotion, fixMotion, checkKey, describeError, forgetClient, UserFacingError } from './claude.js';
+import { analyze, generateMotion, reviseMotion, fixMotion, listModels, describeError, forgetClient, UserFacingError } from './claude.js';
+import { FALLBACK_LIST, pickDefaultModel } from './models.js';
+import { normalizeMusicSpec } from './audio/music.js';
+import { narrationToText, parseNarrationText, normalizeNarration } from './audio/narration.js';
+import { buildSoundtrack, soundKey } from './audio/soundtrack.js';
+import { prepareTts, synthesize, onTtsProgress, ttsBackend } from './audio/tts.js';
+import { SoundPlayer } from './audio/sound-player.js';
+import { audioFile, wavBlob } from './audio/codec.js';
 import { assetFromBlob, assetFromUrl, mapLimit, blobToDataUrl } from './images.js';
 import { MotionPlayer, RenderError } from './player.js';
 import { exportVideo, ExportCancelled } from './exporter.js';
@@ -19,6 +27,15 @@ const state = {
   apiKey: '',
   keyState: 'empty',
   checkingKey: false,
+  models: [],
+  model: FALLBACK_LIST[0],
+  sound: { ...DEFAULT_SOUND },
+  narration: [],
+  narrationText: '',
+  narrationErrors: [],
+  music: null,
+  soundtrack: null, // { key, buffer, warnings, narrationFailed }
+  soundBusy: false,
   assets: [],
   loadingFiles: 0,
   url: '',
@@ -59,6 +76,23 @@ const el = {
   toggleKey: $('#toggleKey'),
   checkKey: $('#checkKey'),
   keyResult: $('#keyResult'),
+  modelSelect: $('#modelSelect'),
+  modelNote: $('#modelNote'),
+  musicOn: $('#musicOn'),
+  musicVolume: $('#musicVolume'),
+  narrationOn: $('#narrationOn'),
+  voiceSpeed: $('#voiceSpeed'),
+  voiceSpeedOut: $('#voiceSpeedOut'),
+  voiceBox: $('#voiceBox'),
+  voiceList: $('#voiceList'),
+  voicePreview: $('#voicePreview'),
+  ttsProgress: $('#ttsProgress'),
+  ttsBar: $('#ttsBar'),
+  ttsText: $('#ttsText'),
+  resoundBtn: $('#resoundBtn'),
+  muteBtn: $('#muteBtn'),
+  soundStatus: $('#soundStatus'),
+  dlAudio: $('#dlAudio'),
   dropzone: $('#dropzone'),
   fileInput: $('#fileInput'),
   thumbs: $('#thumbs'),
@@ -107,14 +141,19 @@ const el = {
   exportCancel: $('#exportCancel'),
 };
 
+const sound = new SoundPlayer();
+
 const player = new MotionPlayer(el.stage, {
   onTime(t) {
+    // 미리보기가 처음으로 돌아가 반복 재생되면 소리도 그 위치에서 다시 튼다
+    if (state.playing && t < state.time - 0.5) sound.play(t);
     state.time = t;
     if (!state.seeking) el.seek.value = String(t);
     renderTime();
   },
   onState(playing) {
     state.playing = playing;
+    if (!playing) sound.stop();
     el.playerControls.dataset.playing = String(playing);
     el.playBtn.setAttribute('aria-label', playing ? '일시정지' : '재생');
   },
@@ -171,6 +210,11 @@ function updateButtons() {
   el.dlMp4.disabled = !canUse;
   el.dlHtml.disabled = !canUse;
   el.dlPng.disabled = !canUse;
+  el.dlAudio.disabled = busy || !state.soundtrack?.buffer;
+  el.muteBtn.disabled = !player.ready || !sound.hasSound;
+  el.modelSelect.disabled = busy || !state.models.length;
+  el.resoundBtn.disabled = busy || !state.code || !state.analysis;
+  el.voicePreview.disabled = state.soundBusy || !state.sound.narration;
   el.playBtn.disabled = !player.ready || state.busy === 'export';
   el.seek.disabled = el.playBtn.disabled;
   el.generateBtn.textContent = state.code ? '새로 만들기' : '모션그래픽 만들기';
@@ -247,15 +291,80 @@ function baseName() {
 /* 1. API 키                                                           */
 /* ------------------------------------------------------------------ */
 
+let keyTimer = 0;
 el.apiKey.addEventListener('input', () => {
   state.apiKey = el.apiKey.value.trim();
   state.keyState = state.apiKey ? 'entered' : 'empty';
-  if (!state.apiKey) forgetClient();
+  if (!state.apiKey) {
+    forgetClient();
+    setModelList([]);
+  }
   el.keyResult.textContent = '';
   el.keyResult.removeAttribute('data-state');
   updateKeyPill();
   updateButtons();
+  // 키를 다 붙여 넣으면 자동으로 모델 목록을 불러온다
+  clearTimeout(keyTimer);
+  if (state.apiKey.length >= 20) keyTimer = setTimeout(() => loadModels(), 700);
 });
+
+function modelLabel(m) {
+  return m.id === 'claude-sonnet-5-5' ? `${m.display_name} (기본)` : m.display_name;
+}
+
+function setModelList(list) {
+  state.models = list;
+  clear(el.modelSelect);
+  if (!list.length) {
+    el.modelSelect.append(h('option', {}, 'API 키를 넣으면 쓸 수 있는 모델 목록을 불러옵니다'));
+    state.model = FALLBACK_LIST[0];
+  } else {
+    const keep = list.find((m) => m.id === state.model?.id);
+    state.model = keep || pickDefaultModel(list);
+    list.forEach((m) => {
+      const opt = h('option', { value: m.id }, `${modelLabel(m)} · ${m.id}`);
+      opt.selected = m.id === state.model.id;
+      el.modelSelect.append(opt);
+    });
+  }
+  el.modelBadge.textContent = state.model.display_name;
+  updateButtons();
+}
+
+el.modelSelect.addEventListener('change', () => {
+  const m = state.models.find((x) => x.id === el.modelSelect.value);
+  if (!m) return;
+  state.model = m;
+  el.modelBadge.textContent = m.display_name;
+  toast(`${m.display_name}로 분석·생성합니다.`);
+});
+
+async function loadModels() {
+  if (!state.apiKey || state.checkingKey) return;
+  const key = state.apiKey;
+  state.checkingKey = true;
+  updateButtons();
+  el.keyResult.removeAttribute('data-state');
+  el.keyResult.textContent = '키를 확인하고 모델 목록을 불러오는 중…';
+  try {
+    const list = await listModels(key);
+    if (key !== state.apiKey) return;
+    setModelList(list.length ? list : FALLBACK_LIST);
+    state.keyState = 'ok';
+    el.keyResult.dataset.state = 'ok';
+    el.keyResult.textContent = `연결되었습니다 · 모델 ${state.models.length}개 사용 가능`;
+  } catch (err) {
+    if (key !== state.apiKey) return;
+    state.keyState = 'bad';
+    el.keyResult.dataset.state = 'bad';
+    el.keyResult.textContent = describeError(err);
+    setModelList([]);
+  } finally {
+    state.checkingKey = false;
+    updateKeyPill();
+    updateButtons();
+  }
+}
 
 el.toggleKey.addEventListener('click', () => {
   const show = el.apiKey.type === 'password';
@@ -264,26 +373,9 @@ el.toggleKey.addEventListener('click', () => {
   el.toggleKey.setAttribute('aria-pressed', String(show));
 });
 
-el.checkKey.addEventListener('click', async () => {
-  if (!state.apiKey || state.checkingKey) return;
-  state.checkingKey = true;
-  updateButtons();
-  el.keyResult.removeAttribute('data-state');
-  el.keyResult.textContent = '확인하는 중…';
-  try {
-    const model = await checkKey(state.apiKey);
-    state.keyState = 'ok';
-    el.keyResult.dataset.state = 'ok';
-    el.keyResult.textContent = `연결되었습니다 · ${model.name} 사용 가능`;
-  } catch (err) {
-    state.keyState = 'bad';
-    el.keyResult.dataset.state = 'bad';
-    el.keyResult.textContent = describeError(err);
-  } finally {
-    state.checkingKey = false;
-    updateKeyPill();
-    updateButtons();
-  }
+el.checkKey.addEventListener('click', () => {
+  clearTimeout(keyTimer);
+  loadModels();
 });
 
 /* ------------------------------------------------------------------ */
@@ -512,6 +604,100 @@ function buildOptions() {
   });
 }
 
+/* ---------- 소리 설정 ---------- */
+
+function ttsLang() {
+  return state.options.lang === 'en' ? 'en' : 'ko';
+}
+
+function renderTtsProgress(p) {
+  el.ttsProgress.hidden = false;
+  if (p.phase === 'download') {
+    const pct = p.total ? p.loaded / p.total : 0;
+    el.ttsBar.style.width = `${Math.round(pct * 100)}%`;
+    el.ttsText.textContent =
+      pct >= 1 ? '음성 모델 받기 완료 · 여는 중…' : `음성 모델 받는 중 ${formatBytes(p.loaded)} / ${formatBytes(p.total)} (처음 한 번만)`;
+    if (state.gen.started) {
+      state.gen.sound = `음성 모델 받는 중 ${Math.round(pct * 100)}%`;
+      renderGenStatus();
+    }
+  } else if (p.phase === 'prepare') {
+    el.ttsBar.style.width = '100%';
+    el.ttsText.textContent = '음성 모델을 여는 중…';
+  }
+}
+
+function markTtsReady() {
+  el.ttsProgress.hidden = false;
+  el.ttsBar.style.width = '100%';
+  const how = ttsBackend() === 'webgpu' ? '그래픽 가속(WebGPU)' : 'CPU(WASM)';
+  el.ttsText.textContent = `음성 모델 준비 완료 · ${how}로 만듭니다`;
+}
+
+async function previewVoice() {
+  if (state.soundBusy || !state.sound.narration) return;
+  state.soundBusy = true;
+  updateButtons();
+  const text = ttsLang() === 'en' ? 'Hello! Let me show you something special today.' : '안녕하세요! 오늘 소개해 드릴 상품, 정말 특별해요.';
+  try {
+    const { samples, sampleRate } = await synthesize({ text, lang: ttsLang(), voice: state.sound.voice, speed: state.sound.speed });
+    markTtsReady();
+    const ctx = new AudioContext();
+    const buf = ctx.createBuffer(1, samples.length, sampleRate);
+    buf.copyToChannel(samples, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.onended = () => ctx.close();
+    src.start();
+  } catch (err) {
+    el.ttsText.textContent = '음성 모델을 쓸 수 없습니다.';
+    toast(`목소리를 만들지 못했습니다: ${err?.message || err}`, 'error', 8000);
+  } finally {
+    state.soundBusy = false;
+    updateButtons();
+  }
+}
+
+function onSoundChanged() {
+  if (state.code && state.soundtrack) {
+    el.soundStatus.dataset.state = 'warn';
+    el.soundStatus.textContent = '소리 설정이 바뀌었습니다. ‘소리만 다시 만들기’를 누르면 반영됩니다.';
+  }
+  updateButtons();
+}
+
+function buildSoundOptions() {
+  el.musicOn.checked = state.sound.music;
+  el.narrationOn.checked = state.sound.narration;
+  el.musicVolume.value = String(Math.round(state.sound.musicVolume * 100));
+  el.voiceSpeed.value = String(state.sound.speed);
+  el.musicOn.addEventListener('change', () => {
+    state.sound.music = el.musicOn.checked;
+    onSoundChanged();
+  });
+  el.musicVolume.addEventListener('input', () => {
+    state.sound.musicVolume = Number(el.musicVolume.value) / 100;
+    onSoundChanged();
+  });
+  el.narrationOn.addEventListener('change', () => {
+    state.sound.narration = el.narrationOn.checked;
+    el.voiceBox.classList.toggle('off', !state.sound.narration);
+    onSoundChanged();
+  });
+  el.voiceSpeed.addEventListener('input', () => {
+    state.sound.speed = Number(el.voiceSpeed.value);
+    el.voiceSpeedOut.textContent = `${state.sound.speed.toFixed(2)}×`;
+    onSoundChanged();
+  });
+  radioGroup(el.voiceList, VOICES, () => state.sound.voice, (id) => {
+    state.sound.voice = id;
+    onSoundChanged();
+  }, (v) => h('button', { class: 'seg' }, v.label));
+  el.voicePreview.addEventListener('click', previewVoice);
+  onTtsProgress(renderTtsProgress);
+}
+
 function onOptionsChanged() {
   updateStale();
   if (!player.ready) {
@@ -553,6 +739,7 @@ async function runAnalysis() {
   try {
     const analysis = await analyze({
       apiKey: state.apiKey,
+      model: state.model,
       assets,
       url,
       options: structuredClone(state.options),
@@ -564,6 +751,10 @@ async function runAnalysis() {
     state.analysisSourceKey = keyAtStart;
     state.analysisOptionsKey = optionsAtStart;
     state.brief = analysis.motion_brief;
+    state.narration = analysis.narration;
+    state.narrationText = narrationToText(analysis.narration);
+    state.narrationErrors = [];
+    state.music = analysis.music;
     state.hpToken += 1;
     state.homepage = analysis.homepage.image_urls.map((u, i) => ({ letter: letterOf(i), url: u, status: 'loading', asset: null, selected: false }));
     if (state.keyState !== 'ok') {
@@ -572,8 +763,11 @@ async function runAnalysis() {
     }
     setStatus(el.analyzeStatus, '분석 완료! 내용을 확인하고, 필요하면 아래 브리프를 고친 뒤 생성하세요.', 'ok');
     renderAnalysis();
+    renderTimeline();
     buildPaletteGroup();
     updateStale();
+    // 나레이션을 쓸 거라면 음성 모델을 미리 받아 둔다 (생성 시간 단축)
+    if (state.sound.narration && state.narration.length) prepareTts().then(markTtsReady, () => {});
     if (state.homepage.length) loadHomepageImages();
   } catch (err) {
     setStatus(el.analyzeStatus, describeError(err), 'error');
@@ -652,6 +846,8 @@ function renderAnalysis() {
     renderHomepage();
   }
 
+  view.append(renderNarrationEditor(), renderMusicEditor());
+
   const counter = h('small', {}, `${state.brief.length}자`);
   const textarea = h('textarea', { class: 'input', id: 'briefInput', rows: '12', 'aria-label': '모션그래픽 생성 프롬프트(브리프)' });
   textarea.value = state.brief;
@@ -668,6 +864,94 @@ function renderAnalysis() {
       textarea
     )
   );
+}
+
+function analysisDuration() {
+  return state.options.duration;
+}
+
+function renderNarrationEditor() {
+  const errors = h('p', { class: 'script-error', role: 'alert' });
+  const textarea = h('textarea', { class: 'input', id: 'narrationInput', rows: '6', 'aria-label': '나레이션 대본', spellcheck: 'false' });
+  textarea.value = state.narrationText;
+  const showErrors = () => {
+    errors.textContent = state.narrationErrors.length ? `${state.narrationErrors.join(', ')}번째 줄 형식을 확인해 주세요 (예: 1.0–3.5 | 문장).` : '';
+  };
+  textarea.addEventListener('input', () => {
+    state.narrationText = textarea.value;
+    const parsed = parseNarrationText(textarea.value, analysisDuration());
+    state.narration = parsed.lines;
+    state.narrationErrors = parsed.errors;
+    showErrors();
+    renderTimeline();
+    onSoundChanged();
+  });
+  showErrors();
+  return h(
+    'div',
+    { class: 'an-box script' },
+    h('h4', {}, '나레이션 대본 (여성 목소리)'),
+    h('p', { class: 'note', style: { marginTop: '0' } }, '줄마다 “시작–끝 | 문장”(초). 숫자·영어는 읽는 대로 한글로 쓰면 더 자연스럽습니다.'),
+    textarea,
+    errors
+  );
+}
+
+function renderMusicEditor() {
+  const m = state.music || normalizeMusicSpec(null, analysisDuration(), state.options.concept);
+  state.music = m;
+  const update = (patch) => {
+    state.music = { ...state.music, ...patch };
+    renderTimeline();
+    onSoundChanged();
+  };
+  const select = (id, options, value, onChange) => {
+    const s = h('select', { class: 'input', id });
+    options.forEach(([v, label]) => {
+      const o = h('option', { value: v }, label);
+      o.selected = String(v) === String(value);
+      s.append(o);
+    });
+    s.addEventListener('change', () => onChange(s.value));
+    return s;
+  };
+  const bpm = h('input', { class: 'input', id: 'musicBpm', type: 'number', min: '60', max: '150', step: '1' });
+  bpm.value = String(m.bpm);
+  bpm.addEventListener('change', () => {
+    const v = Math.min(150, Math.max(60, Math.round(Number(bpm.value) || m.bpm)));
+    bpm.value = String(v);
+    update({ bpm: v });
+  });
+  const sfxNames = Object.fromEntries(SFX_TYPES.map((s) => [s.id, s.label]));
+  return h(
+    'div',
+    { class: 'an-box' },
+    h('h4', {}, '배경음악 · 효과음 설계'),
+    h(
+      'div',
+      { class: 'music-grid' },
+      h('label', {}, '스타일', select('musicStyle', MUSIC_STYLES.map((s) => [s.id, s.label]), m.style, (v) => update({ style: v }))),
+      h('label', {}, '빠르기(BPM)', bpm),
+      h('label', {}, '조성', select('musicKey', KEY_NAMES.map((k) => [k, k]), m.key, (v) => update({ key: v }))),
+      h('label', {}, '분위기', select('musicMode', [['major', '밝게(장조)'], ['minor', '깊게(단조)']], m.mode, (v) => update({ mode: v })))
+    ),
+    h('div', { class: 'timeline', id: 'soundTimeline', 'aria-hidden': 'true' }),
+    h('p', { class: 'note small' }, `효과음 ${m.sfx.length}개: ${m.sfx.map((s) => `${s.time.toFixed(1)}초 ${sfxNames[s.type] || s.type}`).join(' · ') || '없음'} · 끝맺음: ${m.ending === 'hit' ? '강하게' : '서서히'}`)
+  );
+}
+
+/** 구간 세기(초록 막대 높이) · 효과음(빨간 표시) · 나레이션(진한 막대) 한눈에 보기 */
+function renderTimeline() {
+  const box = document.getElementById('soundTimeline');
+  if (!box || !state.music) return;
+  clear(box);
+  const d = analysisDuration();
+  const pct = (t) => `${Math.max(0, Math.min(100, (t / d) * 100))}%`;
+  state.music.sections.forEach((s) =>
+    box.append(h('span', { class: 'sec', style: { left: pct(s.start), width: pct(s.end - s.start), height: `${20 + s.energy * 16}%` }, title: `세기 ${s.energy}` }))
+  );
+  state.narration.forEach((l) => box.append(h('span', { class: 'vo', style: { left: pct(l.start), width: pct(l.end - l.start) } })));
+  state.music.sfx.forEach((s) => box.append(h('span', { class: 'cue', style: { left: pct(s.time) } }, '▼')));
 }
 
 function renderHomepage() {
@@ -791,10 +1075,117 @@ function renderGenStatus() {
     thinking: '장면을 구상하는 중',
     writing: `코드를 쓰는 중 · ${g.lines}줄`,
     preview: '미리보기를 준비하는 중',
+    sound: '소리를 마무리하는 중',
   }[g.phase] || '준비 중';
-  const text = `${g.label} — ${phaseText}… ${sec}초`;
-  setStatus(el.generateStatus, text, 'busy');
-  setStageBusy(true, `${g.label}\n${phaseText}…`);
+  const soundText = g.sound ? ` · 소리: ${g.sound}` : '';
+  setStatus(el.generateStatus, `${g.label} — ${phaseText}… ${sec}초${soundText}`, 'busy');
+  setStageBusy(true, `${g.label}\n${phaseText}…${g.sound ? `\n소리: ${g.sound}` : ''}`);
+}
+
+/* ---------- 소리 완성본 ---------- */
+
+function soundInput(duration) {
+  return {
+    duration,
+    music: {
+      enabled: state.sound.music,
+      spec: normalizeMusicSpec(state.music, duration, state.options.concept),
+      volume: state.sound.musicVolume,
+    },
+    narration: {
+      enabled: state.sound.narration,
+      lines: normalizeNarration(state.narration, duration),
+      voice: state.sound.voice,
+      speed: state.sound.speed,
+      lang: ttsLang(),
+    },
+  };
+}
+
+function soundPhaseText(p) {
+  if (p.phase === 'narration') return `나레이션 ${p.index}/${p.total}`;
+  if (p.phase === 'music') return '배경음악 합성';
+  if (p.phase === 'mix') return '소리 합치는 중';
+  return '준비 중';
+}
+
+/** 재료가 바뀌었을 때만 새로 만든다. 실패해도 영상은 계속 쓸 수 있게 null을 돌려준다. */
+async function ensureSoundtrack(duration, signal) {
+  const input = soundInput(duration);
+  const key = soundKey(input);
+  if (state.soundtrack?.key === key) return state.soundtrack;
+  const wantsNarration = input.narration.enabled && input.narration.lines.length > 0;
+  if (!input.music.enabled && !wantsNarration) {
+    state.soundtrack = { key, buffer: null, warnings: [], narrationFailed: null };
+    return state.soundtrack;
+  }
+  state.gen.sound = wantsNarration ? '나레이션 준비 중' : '배경음악 준비 중';
+  renderGenStatus();
+  try {
+    const res = await buildSoundtrack({
+      ...input,
+      signal,
+      onProgress: (p) => {
+        state.gen.sound = soundPhaseText(p);
+        renderGenStatus();
+      },
+    });
+    if (wantsNarration && !res.narrationFailed) markTtsReady();
+    state.soundtrack = { key, ...res };
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    state.soundtrack = { key: '', buffer: null, warnings: [`소리를 만들지 못했습니다: ${err?.message || err}`], narrationFailed: null };
+  }
+  return state.soundtrack;
+}
+
+function applySoundtrack(st) {
+  sound.setBuffer(st?.buffer || null);
+  const notes = [];
+  if (st?.narrationFailed) {
+    const network = /fetch|network|HTTP|받지 못했습니다/i.test(st.narrationFailed);
+    notes.push(
+      network
+        ? '나레이션 음성 모델을 내려받지 못해 배경음악만 넣었습니다. 인터넷 연결을 확인하고 ‘소리만 다시 만들기’를 눌러 주세요.'
+        : `나레이션을 만들지 못해 배경음악만 넣었습니다 (${st.narrationFailed}).`
+    );
+  }
+  if (st?.warnings?.length) notes.push(...st.warnings);
+  if (notes.length) {
+    el.soundStatus.dataset.state = 'warn';
+    el.soundStatus.textContent = notes.join(' ');
+    toast(notes[0], 'error', 8000);
+  } else {
+    el.soundStatus.removeAttribute('data-state');
+    const parts = [];
+    if (st?.buffer && state.sound.narration && state.narration.length) parts.push(`나레이션(${findById(VOICES, state.sound.voice).label})`);
+    if (st?.buffer && state.sound.music) parts.push(`배경음악(${findById(MUSIC_STYLES, state.music?.style).label})`);
+    el.soundStatus.textContent = st?.buffer ? `소리: ${parts.join(' + ')}` : '소리 없음 (소리 설정에서 켤 수 있습니다)';
+  }
+  updateButtons();
+}
+
+async function runResound() {
+  if (state.busy || !state.code) return;
+  const ctrl = beginBusy('generate');
+  const duration = state.genSettings?.duration ?? state.options.duration;
+  stopPlayback();
+  state.gen = { started: performance.now(), label: '소리를 다시 만드는 중', phase: 'sound', lines: 0, sound: '' };
+  renderGenStatus();
+  const ticker = setInterval(renderGenStatus, 1000);
+  try {
+    applySoundtrack(await ensureSoundtrack(duration, ctrl.signal));
+    setStatus(el.generateStatus, '소리를 새로 만들었습니다. 미리보기로 들어 보세요.', 'ok');
+    state.time = 0;
+    startPlayback();
+  } catch (err) {
+    setStatus(el.generateStatus, err?.name === 'AbortError' ? '작업을 취소했습니다.' : describeError(err), 'error');
+  } finally {
+    clearInterval(ticker);
+    state.gen.started = 0;
+    setStageBusy(false);
+    endBusy();
+  }
 }
 
 function onGenProgress(p) {
@@ -855,14 +1246,14 @@ async function previewWithAutoFix(settings, signal) {
       el.previewNote.textContent =
         info.avgMs > 45
           ? '이 기기에서는 미리보기가 조금 끊길 수 있지만, MP4는 프레임마다 그려서 매끄럽게 만들어집니다.'
-          : 'MP4는 이 브라우저 안에서 바로 만들어집니다(서버 전송 없음). 소리는 들어가지 않습니다.';
+          : 'MP4(영상 H.264 + 소리 AAC)는 이 브라우저 안에서 바로 만들어집니다. 서버로 보내지 않습니다.';
       return;
     } catch (err) {
       if (!(err instanceof RenderError) || err.kind === 'closed' || attempt >= AUTO_FIX_LIMIT || signal.aborted) throw err;
       state.lastError = err;
       state.gen.label = `실행 오류를 고치는 중 (${attempt + 1}/${AUTO_FIX_LIMIT})`;
       state.gen.lines = 0;
-      const result = await fixMotion({ apiKey: state.apiKey, history: state.history, error: err, signal, onProgress: onGenProgress });
+      const result = await fixMotion({ apiKey: state.apiKey, model: state.model, history: state.history, error: err, signal, onProgress: onGenProgress });
       state.history = result.history;
       state.code = result.code;
     }
@@ -881,9 +1272,12 @@ async function runGenerate(kind, payload = {}) {
     el.reviseInput.focus();
     return;
   }
+  if (kind === 'generate' && state.narrationErrors.length) {
+    toast('나레이션 대본에 형식이 틀린 줄이 있어 그 줄은 빼고 만듭니다.', 'error', 6000);
+  }
   const ctrl = beginBusy('generate');
   hideRenderError();
-  player.pause();
+  stopPlayback();
   const settings = currentSettings();
   const images = kind === 'generate' ? buildImageList() : state.genImages;
   state.gen = {
@@ -891,14 +1285,19 @@ async function runGenerate(kind, payload = {}) {
     label: { generate: '모션그래픽 만드는 중', revise: '수정 요청을 반영하는 중', fix: '오류를 고치는 중' }[kind],
     phase: 'waiting',
     lines: 0,
+    sound: '',
   };
   renderGenStatus();
   const ticker = setInterval(renderGenStatus, 1000);
+  // 소리는 Claude가 코드를 쓰는 동안 같이 만든다
+  const soundJob = ensureSoundtrack(settings.duration, ctrl.signal);
+  soundJob.catch(() => {});
   try {
-    const common = { apiKey: state.apiKey, signal: ctrl.signal, onProgress: onGenProgress };
+    const common = { apiKey: state.apiKey, model: state.model, signal: ctrl.signal, onProgress: onGenProgress };
     let result;
     if (kind === 'generate') {
       const missing = state.homepage.filter((x) => !(x.status === 'ok' && x.selected)).map((x) => `홈페이지 이미지 ${x.letter}`);
+      const plan = soundInput(settings.duration);
       result = await generateMotion({
         ...common,
         images,
@@ -907,6 +1306,11 @@ async function runGenerate(kind, payload = {}) {
         analysis: state.analysis,
         brief: state.brief,
         missingHomepageLabels: missing,
+        soundPlan: {
+          narration: plan.narration.enabled ? plan.narration.lines : [],
+          sfx: plan.music.enabled ? plan.music.spec.sfx : [],
+          bpm: plan.music.enabled ? plan.music.spec.bpm : null,
+        },
       });
     } else if (kind === 'revise') {
       result = await reviseMotion({ ...common, history: state.history, instruction: payload.instruction, options: structuredClone(state.options), palette: settings.palette });
@@ -917,17 +1321,22 @@ async function runGenerate(kind, payload = {}) {
     state.code = result.code;
     state.genImages = images;
     await previewWithAutoFix(settings, ctrl.signal);
+    state.gen.phase = 'sound';
+    renderGenStatus();
+    applySoundtrack(await soundJob);
     if (kind === 'revise') el.reviseInput.value = '';
     const sec = Math.round((performance.now() - state.gen.started) / 1000);
     setStatus(el.generateStatus, `완성했습니다 (${sec}초). 미리보기를 확인하고 MP4로 내려받으세요.`, 'ok');
     el.reviseBox.hidden = false;
-    player.play();
+    startPlayback();
     if (window.matchMedia('(max-width: 1080px)').matches) el.previewPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (err) {
     if (err instanceof RenderError) {
       state.lastError = err;
       showRenderError(err);
       setStatus(el.generateStatus, '자동 수정 뒤에도 실행 오류가 남았습니다. 아래 버튼으로 다시 고치거나 새로 만들어 보세요.', 'error');
+    } else if (err?.name === 'AbortError') {
+      setStatus(el.generateStatus, '작업을 취소했습니다.', 'error');
     } else {
       setStatus(el.generateStatus, describeError(err), 'error');
     }
@@ -946,12 +1355,31 @@ async function runGenerate(kind, payload = {}) {
 /* 미리보기 · 다운로드                                                   */
 /* ------------------------------------------------------------------ */
 
-el.playBtn.addEventListener('click', () => player.toggle());
+function startPlayback() {
+  const d = state.genSettings?.duration ?? 0;
+  const from = state.time >= d - 0.05 ? 0 : state.time;
+  player.play();
+  sound.play(from);
+}
+
+function stopPlayback() {
+  player.pause();
+  sound.stop();
+}
+
+el.playBtn.addEventListener('click', () => (state.playing ? stopPlayback() : startPlayback()));
 el.seek.addEventListener('input', () => {
   state.seeking = true;
   state.time = Number(el.seek.value);
   player.seek(state.time);
+  if (state.playing) sound.play(state.time);
   renderTime();
+});
+el.muteBtn.addEventListener('click', () => {
+  const muted = el.muteBtn.getAttribute('aria-pressed') !== 'true';
+  sound.setMuted(muted);
+  el.muteBtn.setAttribute('aria-pressed', String(muted));
+  el.muteBtn.setAttribute('aria-label', muted ? '소리 켜기' : '소리 끄기');
 });
 el.seek.addEventListener('change', () => {
   state.seeking = false;
@@ -966,16 +1394,17 @@ async function runExportMp4() {
   if (state.busy || !player.ready || !state.genSettings) return;
   const ctrl = beginBusy('export');
   const s = state.genSettings;
-  player.pause();
+  stopPlayback();
   el.exportBox.hidden = false;
   setExport(0, '준비 중…');
   setStageBusy(true, '영상 파일을 만드는 중…');
   try {
-    const { blob, ext, codec } = await exportVideo(player, {
+    const { blob, ext, codec, audio } = await exportVideo(player, {
       W: s.W,
       H: s.H,
       duration: s.duration,
       fps: FPS,
+      audio: state.soundtrack?.buffer || null,
       signal: ctrl.signal,
       onProgress: (p, info) => {
         setExport(p, info);
@@ -983,7 +1412,7 @@ async function runExportMp4() {
       },
     });
     downloadBlob(blob, `${baseName()}.${ext}`);
-    toast(`${ext.toUpperCase()} 저장 완료 · ${codec} · ${formatBytes(blob.size)}`);
+    toast(`${ext.toUpperCase()} 저장 완료 · ${codec}${audio ? ` + ${audio}` : ' (소리 없음)'} · ${formatBytes(blob.size)}`);
   } catch (err) {
     if (err instanceof ExportCancelled) toast('영상 만들기를 취소했습니다.');
     else if (err instanceof RenderError) {
@@ -1006,16 +1435,27 @@ async function runExportHtml() {
     const images = await Promise.all(
       state.genImages.map(async (a) => ({ ...toPlayerImage(a), blob: undefined, src: await blobToDataUrl(a.blob) }))
     );
+    let audio = null;
+    if (state.soundtrack?.buffer) {
+      const file = await audioFile(state.soundtrack.buffer);
+      audio = { src: await blobToDataUrl(file.blob) };
+    }
     const html = buildStandaloneDocument({
       code: state.code,
       title: `${state.analysis?.product_name || 'Make Shorts'} 모션그래픽`,
-      config: { W: s.W, H: s.H, duration: s.duration, fps: FPS, palette: s.palette, images, fonts: fontUrls(), loop: true },
+      config: { W: s.W, H: s.H, duration: s.duration, fps: FPS, palette: s.palette, images, fonts: fontUrls(), loop: true, audio },
     });
     downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), `${baseName()}.html`);
     toast('HTML 파일을 저장했습니다. 브라우저로 열면 재생됩니다.');
   } catch (err) {
     toast(`HTML 저장 실패: ${err?.message || err}`, 'error');
   }
+}
+
+function runExportAudio() {
+  const buffer = state.soundtrack?.buffer;
+  if (state.busy || !buffer) return;
+  downloadBlob(wavBlob(buffer), `${baseName()}_sound.wav`);
 }
 
 async function runExportPng() {
@@ -1042,6 +1482,8 @@ el.fixBtn.addEventListener('click', () => state.lastError && runGenerate('fix', 
 el.dlMp4.addEventListener('click', runExportMp4);
 el.dlHtml.addEventListener('click', runExportHtml);
 el.dlPng.addEventListener('click', runExportPng);
+el.dlAudio.addEventListener('click', runExportAudio);
+el.resoundBtn.addEventListener('click', runResound);
 el.exportCancel.addEventListener('click', () => state.abort?.abort());
 
 window.addEventListener('beforeunload', (e) => {
@@ -1051,8 +1493,9 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 
-el.modelBadge.textContent = MODEL_LABEL;
+el.modelBadge.textContent = state.model.display_name;
 buildOptions();
+buildSoundOptions();
 updateKeyPill();
 setStageSize(state.options.size);
 renderPreviewMeta();

@@ -6,7 +6,10 @@ export default defineConfig({
   base: './',
   server: { port: 5791, strictPort: true },
   preview: { port: 4791, strictPort: true },
-  // Anthropic SDK가 포함되어 JS가 500KB를 조금 넘는다(gzip 약 130KB)
+  // Anthropic SDK가 포함되어 JS가 500KB를 조금 넘는다(gzip 약 130KB).
+  // 음성 합성 작업 스레드(onnxruntime-web)는 따로 묶여 나레이션을 쓸 때만 내려받는다.
   build: { target: 'es2022', sourcemap: false, chunkSizeWarningLimit: 700 },
+  worker: { format: 'es' },
+  optimizeDeps: { exclude: ['onnxruntime-web'] },
   test: { include: ['tests/unit/**/*.test.js'], environment: 'node' },
 });

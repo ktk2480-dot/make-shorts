@@ -1,4 +1,6 @@
 // Claude 응답에서 코드·JSON 꺼내기
+import { normalizeNarration } from './audio/narration.js';
+import { normalizeMusicSpec } from './audio/music.js';
 
 /** 가장 긴 ```js 코드 블록을 꺼낸다. 닫는 ``` 가 없으면(잘림) 여는 줄 뒤 전체를 쓴다. */
 export function extractCode(text) {
@@ -49,7 +51,7 @@ export function parseJsonLoose(text) {
 }
 
 /** 분석 결과를 화면·프롬프트에서 안전하게 쓸 수 있게 정리한다. */
-export function normalizeAnalysis(raw, imageCount) {
+export function normalizeAnalysis(raw, imageCount, duration = 15, conceptId = 'custom') {
   const a = raw && typeof raw === 'object' ? raw : {};
   const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
   const list = (v) => (Array.isArray(v) ? v.map(str).filter(Boolean) : []);
@@ -83,5 +85,7 @@ export function normalizeAnalysis(raw, imageCount) {
     images,
     homepage: { fetched: !!hp.fetched, notes: str(hp.notes), image_urls: [...new Set(urls)].slice(0, 10) },
     motion_brief: str(a.motion_brief),
+    narration: normalizeNarration(a.narration, duration),
+    music: normalizeMusicSpec(a.music, duration, conceptId),
   };
 }

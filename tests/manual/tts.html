@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>나레이션·음악 실제 점검</title>
+  <style>body{font-family:monospace;padding:16px}</style>
+</head>
+<body>
+  <h1>나레이션·음악 실제 점검 (개발 서버 전용)</h1>
+  <p>npm run dev 후 http://localhost:5791/tests/manual/tts.html — 처음엔 음성 모델 약 400MB를 내려받습니다.</p>
+  <pre id="log"></pre>
+  <script type="module">
+    import { prepareTts, synthesize, onTtsProgress, ttsBackend } from '/src/audio/tts.js';
+    import { buildSoundtrack } from '/src/audio/soundtrack.js';
+    import { normalizeMusicSpec } from '/src/audio/music.js';
+    import { wavBlob } from '/src/audio/codec.js';
+
+    const logEl = document.getElementById('log');
+    const log = (s) => {
+      logEl.textContent += s + '\n';
+      console.log(s);
+    };
+    const toB64 = (blob) =>
+      new Promise((res) => {
+        const fr = new FileReader();
+        fr.onload = () => res(String(fr.result).split(',')[1]);
+        fr.readAsDataURL(blob);
+      });
+    const stats = (arr) => {
+      let peak = 0;
+      let sum = 0;
+      for (const v of arr) {
+        peak = Math.max(peak, Math.abs(v));
+        sum += v * v;
+      }
+      return { peak: +peak.toFixed(3), rms: +Math.sqrt(sum / arr.length).toFixed(4) };
+    };
+    window.__result = null;
+    (async () => {
+      try {
+        let last = -10;
+        onTtsProgress((p) => {
+          const pct = Math.floor((p.loaded / p.total) * 100);
+          if (p.phase !== 'download' || pct >= last + 10) {
+            last = pct;
+            log(`progress ${p.phase} ${pct}%`);
+          }
+        });
+        const t0 = performance.now();
+        await prepareTts();
+        log(`ready backend=${ttsBackend()} (${((performance.now() - t0) / 1000).toFixed(1)}s)`);
+
+        const t1 = performance.now();
+        const voice = await synthesize({ text: '안녕하세요! 오늘 소개해 드릴 민트 보틀, 정말 특별해요.', lang: 'ko', voice: 'F1', speed: 1.0 });
+        const vs = stats(voice.samples);
+        log(`voice ${(voice.samples.length / voice.sampleRate).toFixed(2)}s audio, made in ${((performance.now() - t1) / 1000).toFixed(1)}s, sr=${voice.sampleRate}, peak=${vs.peak}, rms=${vs.rms}`);
+        const ctx = new OfflineAudioContext(1, voice.samples.length, voice.sampleRate);
+        const vbuf = ctx.createBuffer(1, voice.samples.length, voice.sampleRate);
+        vbuf.copyToChannel(voice.samples, 0);
+
+        const duration = 15;
+        const t2 = performance.now();
+        const st = await buildSoundtrack({
+          duration,
+          music: {
+            enabled: true,
+            volume: 0.7,
+            spec: normalizeMusicSpec(
+              {
+                style: 'upbeat_pop', bpm: 116, key: 'D', mode: 'major', progression: [1, 5, 6, 4],
+                sections: [{ start: 0, end: 4, energy: 2 }, { start: 4, end: 11, energy: 4 }, { start: 11, end: 15, energy: 3 }],
+                sfx: [{ time: 4, type: 'whoosh' }, { time: 8, type: 'pop' }, { time: 11.2, type: 'impact' }],
+                ending: 'hit',
+              },
+              duration,
+              'trendy'
+            ),
+          },
+          narration: {
+            enabled: true,
+            voice: 'F2',
+            speed: 1.0,
+            lang: 'ko',
+            lines: [
+              { start: 0.5, end: 3.5, text: '청량함을 한 병에 담았어요.' },
+              { start: 4.5, end: 8.0, text: '가볍고 시원한 민트 보틀, 하루 종일 차갑게.' },
+              { start: 11.5, end: 14.5, text: '지금 바로 만나 보세요!' },
+            ],
+          },
+        });
+        log(`soundtrack ${st.buffer.duration.toFixed(2)}s ${st.buffer.sampleRate}Hz ch=${st.buffer.numberOfChannels} made in ${((performance.now() - t2) / 1000).toFixed(1)}s warnings=${JSON.stringify(st.warnings)} failed=${st.narrationFailed}`);
+        window.__result = { ok: true, voiceWav: await toB64(wavBlob(vbuf)), mixWav: await toB64(wavBlob(st.buffer)) };
+      } catch (e) {
+        log('ERROR ' + (e?.stack || e));
+        window.__result = { ok: false, error: String(e?.message || e) };
+      }
+    })();
+  </script>
+</body>
+</html>

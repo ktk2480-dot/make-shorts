@@ -62,6 +62,13 @@
             <button type="button" class="btn btn-primary" id="checkKey">연결 확인</button>
           </div>
           <p class="key-result" id="keyResult" role="status"></p>
+          <label class="field" for="modelSelect">
+            <span class="field-label">사용할 Claude 모델</span>
+            <select id="modelSelect" class="input" disabled>
+              <option>API 키를 넣으면 쓸 수 있는 모델 목록을 불러옵니다</option>
+            </select>
+          </label>
+          <p class="note" id="modelNote">기본은 Claude Sonnet 5.5입니다. 더 높은 품질은 Opus·Fable, 더 빠르고 저렴하게는 Haiku를 고르세요.</p>
           <p class="note note-lock">키는 <b>어디에도 저장하지 않습니다.</b> 이 탭의 메모리에만 있다가 새로고침하거나 탭을 닫으면 사라지고, 브라우저에서 Anthropic API로 바로 전송됩니다. 사용 요금은 키 소유자에게 청구됩니다.</p>
         </section>
 
@@ -131,6 +138,27 @@
             </fieldset>
           </div>
 
+          <fieldset class="group sound-group">
+            <legend>소리</legend>
+            <div class="sound-row">
+              <label class="switch"><input type="checkbox" id="musicOn" checked /><span class="slider" aria-hidden="true"></span>배경음악·효과음</label>
+              <label class="range-label">음량 <input type="range" id="musicVolume" min="0" max="100" step="5" value="70" aria-label="배경음악 음량" /></label>
+            </div>
+            <div class="sound-row">
+              <label class="switch"><input type="checkbox" id="narrationOn" checked /><span class="slider" aria-hidden="true"></span>나레이션 (여성 목소리)</label>
+              <label class="range-label">속도 <input type="range" id="voiceSpeed" min="0.85" max="1.25" step="0.05" value="1" aria-label="나레이션 속도" /><output id="voiceSpeedOut">1.00×</output></label>
+            </div>
+            <div class="voice-row" id="voiceBox">
+              <div class="segmented" id="voiceList" role="radiogroup" aria-label="목소리"></div>
+              <button type="button" class="btn btn-outline" id="voicePreview">목소리 미리 듣기</button>
+            </div>
+            <div class="tts-progress" id="ttsProgress" hidden>
+              <div class="bar"><i id="ttsBar"></i></div>
+              <span id="ttsText">음성 모델 준비 중…</span>
+            </div>
+            <p class="note">나레이션은 이 브라우저 안에서 만듭니다(Supertone Supertonic 3). 처음 한 번 음성 모델 <b>약 400MB</b>를 내려받아 브라우저에 보관하니 Wi‑Fi에서 시작해 주세요. 만든 목소리는 AI 음성이며, 실제 인물을 흉내 내는 데 쓰면 안 됩니다.</p>
+          </fieldset>
+
           <label class="field" for="extraInput">
             <span class="field-label">추가 요청 <small>(선택)</small></span>
             <textarea id="extraInput" class="input" rows="3" maxlength="1000" placeholder="예: 가격 29,900원을 크게, ‘오늘만 무료배송’ 문구 넣기, 마지막에 브랜드 이름"></textarea>
@@ -181,6 +209,7 @@
             </label>
             <div class="action-row">
               <button type="button" class="btn btn-primary" id="reviseBtn">수정하기</button>
+              <button type="button" class="btn btn-outline" id="resoundBtn" title="나레이션 대본·음악·목소리를 바꾼 뒤 소리만 새로 만듭니다">소리만 다시 만들기</button>
               <button type="button" class="btn btn-outline" id="regenerateBtn">처음부터 다시 만들기</button>
             </div>
           </div>
@@ -208,24 +237,30 @@
             </button>
             <input type="range" id="seek" min="0" max="15" step="0.01" value="0" aria-label="재생 위치" disabled />
             <span class="time" id="timeLabel">0:00.0 / 0:15</span>
+            <button type="button" class="btn btn-outline btn-icon" id="muteBtn" aria-label="소리 끄기" aria-pressed="false" disabled>
+              <svg class="i-sound" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9zM16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" /></svg>
+              <svg class="i-mute" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9zM16 9l5 6M21 9l-5 6" /></svg>
+            </button>
           </div>
+          <p class="sound-status" id="soundStatus"></p>
           <div class="downloads">
             <button type="button" class="btn btn-primary" id="dlMp4" disabled>MP4 다운로드</button>
             <button type="button" class="btn btn-outline" id="dlHtml" disabled>HTML</button>
             <button type="button" class="btn btn-outline" id="dlPng" disabled>현재 장면 PNG</button>
+            <button type="button" class="btn btn-outline" id="dlAudio" disabled>소리 WAV</button>
           </div>
           <div class="export" id="exportBox" hidden>
             <div class="bar"><i id="exportBar"></i></div>
             <div class="export-row"><span id="exportText">영상 만드는 중…</span><button type="button" class="btn btn-outline btn-sm" id="exportCancel">취소</button></div>
           </div>
-          <p class="note small" id="previewNote">MP4는 이 브라우저 안에서 바로 만들어집니다(서버 전송 없음). 소리는 들어가지 않습니다.</p>
+          <p class="note small" id="previewNote">MP4(영상 H.264 + 소리 AAC)는 이 브라우저 안에서 바로 만들어집니다. 서버로 보내지 않습니다.</p>
         </div>
       </aside>
     </main>
 
     <footer class="footer">
       <div class="wrap">
-        <p>Make Shorts · 분석·생성: Anthropic Claude API · 글꼴: Pretendard, Black Han Sans, Gowun Batang, Jua (SIL OFL)</p>
+        <p>Make Shorts · 분석·생성: Anthropic Claude API · 나레이션: Supertone Supertonic 3 (OpenRAIL-M, 브라우저 안 실행) · 배경음악: 브라우저 합성 · 글꼴: Pretendard, Black Han Sans, Gowun Batang, Jua (SIL OFL)</p>
         <p class="small">홈페이지 이미지가 직접 열리지 않으면 공개 이미지 변환 서비스(images.weserv.nl)를 거쳐 불러옵니다. 생성물의 상표·초상·저작권 사용 여부는 사용자가 확인해 주세요.</p>
       </div>
     </footer>

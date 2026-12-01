@@ -61,6 +61,55 @@ export const FONT_FILES = [
   { family: 'Jua', weight: '400', file: 'Jua-Regular.woff2' },
 ];
 
+/** 배경음악 스타일 (브라우저에서 합성). bpm = 권장 빠르기 범위. */
+export const MUSIC_STYLES = [
+  { id: 'luxury_ambient', label: '럭셔리 앰비언트', bpm: [70, 88] },
+  { id: 'minimal_modern', label: '미니멀 모던', bpm: [90, 110] },
+  { id: 'upbeat_pop', label: '경쾌한 팝', bpm: [108, 124] },
+  { id: 'acoustic_warm', label: '따뜻한 어쿠스틱', bpm: [86, 104] },
+  { id: 'sporty_edm', label: '스포티 EDM', bpm: [122, 132] },
+  { id: 'sale_hype', label: '세일 하이프', bpm: [118, 128] },
+  { id: 'cute_bouncy', label: '귀여운 바운스', bpm: [102, 120] },
+  { id: 'tech_synthwave', label: '테크 신스웨이브', bpm: [94, 112] },
+  { id: 'cinematic', label: '시네마틱', bpm: [78, 96] },
+];
+
+/** 컨셉별 기본 음악 스타일 (분석 결과가 없을 때). */
+export const CONCEPT_MUSIC = {
+  premium: 'luxury_ambient',
+  minimal: 'minimal_modern',
+  trendy: 'upbeat_pop',
+  natural: 'acoustic_warm',
+  dynamic: 'sporty_edm',
+  sale: 'sale_hype',
+  cute: 'cute_bouncy',
+  tech: 'tech_synthwave',
+  custom: 'upbeat_pop',
+};
+
+export const KEY_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+
+export const SFX_TYPES = [
+  { id: 'whoosh', label: '휙(전환)' },
+  { id: 'swipe', label: '스와이프' },
+  { id: 'riser', label: '상승음' },
+  { id: 'impact', label: '쿵(강조)' },
+  { id: 'pop', label: '뽁(배지)' },
+  { id: 'sparkle', label: '반짝' },
+  { id: 'click', label: '클릭' },
+];
+
+/** 나레이션 목소리 (Supertonic 3 여성 음성 스타일 F1~F5). */
+export const VOICES = [
+  { id: 'F1', label: '여성 1' },
+  { id: 'F2', label: '여성 2' },
+  { id: 'F3', label: '여성 3' },
+  { id: 'F4', label: '여성 4' },
+  { id: 'F5', label: '여성 5' },
+];
+
+export const DEFAULT_SOUND = { music: true, musicVolume: 0.7, narration: true, voice: 'F1', speed: 1.0 };
+
 export function findById(list, id) {
   return list.find((item) => item.id === id) || list[0];
 }

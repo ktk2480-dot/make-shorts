@@ -22,7 +22,7 @@ test('전체 흐름: 키 확인 → 이미지·홈페이지 분석 → 생성 �
   const calls = await installMocks(page, { codes: [SAMPLE_CODE] });
   const consoleErrors = [];
   page.on('pageerror', (e) => consoleErrors.push(String(e)));
-  await page.goto('/');
+  await page.goto('./');
   await expect(page).toHaveTitle(/Make Shorts/);
   await page.screenshot({ path: `${SHOTS}/01-home-desktop.png`, fullPage: true });
 
@@ -142,7 +142,7 @@ test('전체 흐름: 키 확인 → 이미지·홈페이지 분석 → 생성 �
 
 test('실행 오류가 나면 Claude에게 자동으로 고쳐 달라고 한다', async ({ page }) => {
   const calls = await installMocks(page, { codes: [BUGGY_CODE, SAMPLE_CODE] });
-  await page.goto('/');
+  await page.goto('./');
   await enterKeyAndImages(page, ['product.png']);
   await page.click('#sizeList >> text=정사각 1:1');
   await page.click('#analyzeBtn');
@@ -162,7 +162,7 @@ test('실행 오류가 나면 Claude에게 자동으로 고쳐 달라고 한다'
 
 test('계정이 fallbacks·구조화 출력을 받지 않아도 옵션을 빼고 다시 보내 분석을 마친다', async ({ page }) => {
   const calls = await installMocks(page, { rejectFallbacks: true, rejectFormat: true });
-  await page.goto('/');
+  await page.goto('./');
   await enterKeyAndImages(page, ['lifestyle.jpg']);
   await page.fill('#urlInput', 'https://shop.example.test/products/1');
   await page.click('#analyzeBtn');
@@ -178,7 +178,7 @@ test('계정이 fallbacks·구조화 출력을 받지 않아도 옵션을 빼고
 
 test('잘못된 키는 한국어로 안내한다', async ({ page }) => {
   await installMocks(page, { modelsStatus: 401 });
-  await page.goto('/');
+  await page.goto('./');
   await page.fill('#apiKey', TEST_KEY);
   await page.click('#checkKey');
   await expect(page.locator('#keyResult')).toContainText('API 키가 올바르지 않습니다');
@@ -189,7 +189,7 @@ test('휴대폰 화면: 가로 스크롤 없이 표시된다', async ({ browser 
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
   const page = await ctx.newPage();
   await installMocks(page);
-  await page.goto('/');
+  await page.goto('./');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow).toBeLessThanOrEqual(0);
   await page.screenshot({ path: `${SHOTS}/05-home-mobile.png`, fullPage: true });

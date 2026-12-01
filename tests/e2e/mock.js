@@ -128,8 +128,9 @@ export async function installMocks(page, { codes = [SAMPLE_CODE], modelsStatus =
   const calls = [];
   let generation = 0;
 
-  // 1) 그 밖의 외부 접속은 모두 막는다 (가장 먼저 등록 = 가장 나중에 검사)
-  await page.route(/^https?:\/\/(?!localhost:4791\/).*/, (route) => route.abort('blockedbyclient'));
+  // 1) 시험 대상 사이트 말고는 외부 접속을 모두 막는다 (가장 먼저 등록 = 가장 나중에 검사)
+  const allowed = new URL(process.env.LIVE_URL || 'http://localhost:4791/').origin;
+  await page.route((url) => url.origin !== allowed, (route) => route.abort('blockedbyclient'));
 
   // 2) 이미지 변환 서비스: 실패로 흉내
   await page.route('https://images.weserv.nl/**', (route) => route.fulfill({ status: 404, headers: CORS, body: 'not found' }));
